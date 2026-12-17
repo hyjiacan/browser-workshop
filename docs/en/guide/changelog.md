@@ -38,10 +38,21 @@ This page records feature changes for each version of Browser Workshop, listed i
 - New `--endpoint-timeout` (endpoint discovery timeout, default 10s) and `--json` (JSON output)
 - Endpoint-related failures never block the browser launch; the corresponding fields render as `null`
 
+#### Client Auto-Update Check
+
+- On startup the client checks serve for a newer client build at most once per day (requires a configured offline source, an interactive terminal, and non-`--json` mode)
+- When a newer version exists it shows "current → new" and asks whether to update now; "yes" downloads and replaces immediately, "no" suppresses reminders for 24 hours
+- `update`, `serve`, `help`, `version` and scripted/piped invocations skip the check
+- The check time is recorded in `update-check.json` under the data directory; the check times out after 3s and failures are logged at debug level only
+
 ### Behavior Changes
 
 - The client version now uses a date-based scheme (`yyyy.MM.dd`, e.g. `2026.10.07`) instead of semantic versions like `1.0.0`
 - The version is taken from the git tag (tag rule: date, e.g. `v2026.10.07`, injected with the `v` prefix stripped); local builds fall back to the build date when HEAD is untagged. `--version`, the JSON envelope's `version` field, and the update command's version comparison all follow this scheme
+
+### Bug Fixes
+
+- Fixed `bws i` silently downloading the latest version when the requested version is absent from the remote source: it now reports that the version does not exist and lists the 3 nearest available versions before and after it (`bws dl` and `bws run` give the same hint when a version cannot be found); only channel aliases (`latest`/`beta`/`esr`, etc.) fall back to the newest version of that channel
 
 ## Unreleased (2026-09-30 Automation Driver Management)
 

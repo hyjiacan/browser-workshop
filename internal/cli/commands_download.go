@@ -57,7 +57,10 @@ func runDownload(ctx *Context, args []string) error {
 				return fmt.Errorf("解析版本失败: %w", err)
 			}
 		} else {
-			return fmt.Errorf("解析版本失败: %w", err)
+			if ctx.Logger != nil {
+				ctx.Logger.Debug("[download] %s@%s 在远程源中不存在: %v", spec.Browser, spec.Version, err)
+			}
+			return versionNotFoundError(ctx, spec.Browser, spec.Version)
 		}
 	}
 

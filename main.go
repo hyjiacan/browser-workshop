@@ -228,6 +228,13 @@ func main() {
 		ctx.Repo = &repoAdapter{scanner: repoScanner, importer: repoImporter}
 	}
 
+	// 每天最多检查一次客户端更新：仅在交互终端、非 JSON 模式下触发，
+	// 发现新版本时询问用户是否立即更新。脚本/管道环境与 update/serve 等命令跳过。
+	if !jsonMode && shouldCheckUpdate(os.Args[1:]) &&
+		term.IsTerminal(os.Stdin.Fd()) && term.IsTerminal(os.Stdout.Fd()) {
+		cli.CheckAndPromptUpdate(ctx, p.UpdateCheckFile())
+	}
+
 	// Create app
 	app := cli.NewApp("bws", version, ctx)
 	cli.RegisterCommands(app)
@@ -297,6 +304,29 @@ func wantsJSON(args []string) bool {
 		if arg == "--json" || strings.HasPrefix(arg, "--json=") {
 			return true
 		}
+	}
+	return false
+}
+
+// shouldCheckUpdate reports whether the invocation should trigger the daily
+// client update check. update/serve/help/version invocations are skipped, as is
+// a bare invocation that only prints help. Scanning stops at "--" because
+// everything after it is forwarded to the browser.
+func shouldCheckUpdate(args []string) bool {
+	for _, arg := range args {
+		if arg == "--" {
+			return false
+		}
+		if strings.HasPrefix(arg, "-") {
+			continue
+		}
+		switch arg {
+		case "update", "upgrade", "up",
+			"serve", "sv", "server",
+			"help", "h", "version":
+			return false
+		}
+		return true
 	}
 	return false
 }

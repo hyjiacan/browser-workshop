@@ -2,11 +2,19 @@ package cli
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bws/bws/internal/instance"
+	"github.com/bws/bws/internal/source"
 	"github.com/bws/bws/internal/version"
 )
 
@@ -22,6 +30,7 @@ type mockConfig struct {
 	aliases        map[string]string
 	repoPath       string
 	setRepoPathErr error
+	remoteSource   string
 }
 
 func (m *mockConfig) DefaultBrowser() string { return m.defaultBrowser }
@@ -71,9 +80,10 @@ func (m *mockConfig) ConfigPath() string {
 	return m.configPath
 }
 func (m *mockConfig) GetRemoteSource() string {
-	return ""
+	return m.remoteSource
 }
 func (m *mockConfig) SetRemoteSource(url string) error {
+	m.remoteSource = url
 	return nil
 }
 func (m *mockConfig) ClearRemoteSource() error {
@@ -965,6 +975,241 @@ func TestIsVersionAlias_System(t *testing.T) {
 	}
 	if !isVersionAlias("SYSTEM") {
 		t.Error("'SYSTEM' (uppercase) should be recognized as a version alias")
+	}
+}
+
+// mockSourceProvider is a minimal SourceProvider for version resolution tests.
+type mockSourceProvider struct {
+	resolveErr error
+	resolved   source.VersionInfo
+	listed     []source.VersionInfo
+	listCalls  int
+}
+
+func (m *mockSourceProvider) ResolveVersion(browser, version string) (source.VersionInfo, error) {
+	if m.resolveErr != nil {
+		return source.VersionInfo{}, m.resolveErr
+	}
+	return m.resolved, nil
+}
+
+func (m *mockSourceProvider) ListVersions(browser, channel, versionPrefix string) ([]source.VersionInfo, error) {
+	m.listCalls++
+	return m.listed, nil
+}
+
+func (m *mockSourceProvider) Describe() string { return "mock" }
+
+// mockDownloadProvider counts download attempts.
+type mockDownloadProvider struct{ calls int }
+
+func (m *mockDownloadProvider) Download(url, destPath string, onProgress func(downloaded, total int64, percent float64)) (string, error) {
+	m.calls++
+	return destPath, nil
+}
+
+// TestFetchAndInstall_UnknownVersionDoesNotFallback 验证远程源中不存在指定版本时
+// 直接报错，而不是自动回退去下载最新版本。
+func TestFetchAndInstall_UnknownVersionDoesNotFallback(t *testing.T) {
+	src := &mockSourceProvider{
+		resolveErr: fmt.Errorf("version 999.0.0.0 not found for chrome"),
+		listed: []source.VersionInfo{{
+			Browser:     "chrome",
+			Version:     "121.0.6167.85",
+			DownloadURL: "https://example.test/chrome-121.exe",
+		}},
+	}
+	dl := &mockDownloadProvider{}
+	ctx := &Context{Stdout: io.Discard, Stderr: io.Discard, Source: src, Download: dl}
+
+	err := fetchAndInstall(ctx, "chrome", "999.0.0.0", "stable", false, false, false)
+	if err == nil {
+		t.Fatal("期望报错，实际未报错")
+	}
+	if !strings.Contains(err.Error(), "版本不存在") {
+		t.Errorf("错误信息 = %q，期望包含 '版本不存在'", err.Error())
+	}
+	if !strings.Contains(err.Error(), "121.0.6167.85") {
+		t.Errorf("错误信息 = %q，期望列出相近版本 121.0.6167.85", err.Error())
+	}
+	if dl.calls != 0 {
+		t.Errorf("不应触发下载，实际下载 %d 次", dl.calls)
+	}
+}
+
+// TestDownload_UnknownVersionShowsNearbyVersions 验证 bws dl 在版本不存在时
+// 报错并列出相近版本，且不触发下载。
+func TestDownload_UnknownVersionShowsNearbyVersions(t *testing.T) {
+	src := &mockSourceProvider{
+		resolveErr: fmt.Errorf("version 999.0.0.0 not found for chrome"),
+		listed: []source.VersionInfo{{
+			Browser:     "chrome",
+			Version:     "121.0.6167.85",
+			DownloadURL: "https://example.test/chrome-121.exe",
+		}},
+	}
+	dl := &mockDownloadProvider{}
+	cfg := &mockConfig{defaultBrowser: "chrome"}
+	ctx := &Context{
+		Stdout:   io.Discard,
+		Stderr:   io.Discard,
+		Browsers: &mockBrowsers{},
+		Cfg: &Settings{
+			Aliases: cfg, Repo: cfg, Defaults: cfg, Data: cfg,
+			Proxy: cfg, Source: cfg, Disk: cfg, Log: cfg, Language: cfg,
+		},
+		Source:   src,
+		Download: dl,
+	}
+
+	err := runDownload(ctx, []string{"chrome@999.0.0.0"})
+	if err == nil {
+		t.Fatal("期望报错，实际未报错")
+	}
+	if !strings.Contains(err.Error(), "版本不存在") {
+		t.Errorf("错误信息 = %q，期望包含 '版本不存在'", err.Error())
+	}
+	if !strings.Contains(err.Error(), "121.0.6167.85") {
+		t.Errorf("错误信息 = %q，期望列出相近版本 121.0.6167.85", err.Error())
+	}
+	if dl.calls != 0 {
+		t.Errorf("不应触发下载，实际下载 %d 次", dl.calls)
+	}
+}
+
+// TestFallbackResolver_NearbyVersions 验证 run 的版本解析兜底提示：
+// 具体版本号会列出相近版本，别名不会。
+func TestFallbackResolver_NearbyVersions(t *testing.T) {
+	src := &mockSourceProvider{
+		listed: []source.VersionInfo{{Browser: "chrome", Version: "121.0.6167.85"}},
+	}
+	ctx := &Context{Stdout: io.Discard, Stderr: io.Discard, Source: src}
+	r := &fallbackResolver{}
+
+	_, err := r.Resolve(ctx, "chrome", "999.0.0.0", false)
+	if err == nil {
+		t.Fatal("期望报错，实际未报错")
+	}
+	if !strings.Contains(err.Error(), "121.0.6167.85") {
+		t.Errorf("错误信息 = %q，期望列出相近版本 121.0.6167.85", err.Error())
+	}
+
+	_, err = r.Resolve(ctx, "chrome", "latest", false)
+	if err == nil {
+		t.Fatal("期望报错，实际未报错")
+	}
+	if strings.Contains(err.Error(), "可用的相近版本") {
+		t.Errorf("别名不应附带相近版本提示: %q", err.Error())
+	}
+}
+
+// TestCheckAndPromptUpdate_DailyOnce 验证每日只检查一次，发现新版本时提示并允许跳过。
+func TestCheckAndPromptUpdate_DailyOnce(t *testing.T) {
+	platform := strings.ToLower(string(source.CurrentPlatform()))
+	arch := strings.ToLower(string(source.CurrentArch()))
+	var requests int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests++
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"status": "ok",
+			"data": []map[string]any{{
+				"filename": "bws_2999.01.01_" + platform + "_" + arch + ".zip",
+				"platform": platform,
+				"arch":     arch,
+				"version":  "2999.01.01",
+				"size":     1024,
+			}},
+		})
+	}))
+	defer srv.Close()
+
+	cfg := &mockConfig{remoteSource: srv.URL}
+	var stderr bytes.Buffer
+	ctx := &Context{
+		Stdout: io.Discard,
+		Stderr: &stderr,
+		Stdin:  strings.NewReader("n\n"),
+		Cfg:    &Settings{Source: cfg},
+	}
+	stateFile := filepath.Join(t.TempDir(), "update-check.json")
+
+	CheckAndPromptUpdate(ctx, stateFile)
+	if requests != 1 {
+		t.Errorf("首次检查请求次数 = %d，期望 1", requests)
+	}
+	out := stderr.String()
+	if !strings.Contains(out, "发现新版本") || !strings.Contains(out, "2999.01.01") {
+		t.Errorf("stderr = %q，期望包含新版本提示", out)
+	}
+	if !strings.Contains(out, "已跳过更新") {
+		t.Errorf("stderr = %q，期望包含跳过提示", out)
+	}
+	if updateCheckDue(stateFile, time.Now()) {
+		t.Error("检查后应记录检查时间")
+	}
+
+	// 24 小时内再次启动不应重复检查。
+	CheckAndPromptUpdate(ctx, stateFile)
+	if requests != 1 {
+		t.Errorf("24 小时内重复检查了，请求次数 = %d", requests)
+	}
+}
+
+// TestUpdateCheckDue 验证 24 小时间隔判断。
+func TestUpdateCheckDue(t *testing.T) {
+	stateFile := filepath.Join(t.TempDir(), "update-check.json")
+	now := time.Now()
+	if !updateCheckDue(stateFile, now) {
+		t.Error("无记录时应进行检查")
+	}
+	if err := writeUpdateCheckTime(stateFile, now); err != nil {
+		t.Fatalf("写入检查时间失败: %v", err)
+	}
+	if updateCheckDue(stateFile, now.Add(time.Hour)) {
+		t.Error("1 小时内不应重复检查")
+	}
+	if !updateCheckDue(stateFile, now.Add(25*time.Hour)) {
+		t.Error("超过 24 小时应再次检查")
+	}
+}
+
+// TestCheckAndPromptUpdate_NoRemoteSource 验证未配置离线源时不会写入检查记录。
+func TestCheckAndPromptUpdate_NoRemoteSource(t *testing.T) {
+	ctx := &Context{Stdout: io.Discard, Stderr: io.Discard, Cfg: &Settings{Source: &mockConfig{}}}
+	stateFile := filepath.Join(t.TempDir(), "update-check.json")
+	CheckAndPromptUpdate(ctx, stateFile)
+	if !updateCheckDue(stateFile, time.Now()) {
+		t.Error("未配置离线源时不应写入检查记录")
+	}
+	if _, err := os.Stat(stateFile); !os.IsNotExist(err) {
+		t.Errorf("未配置离线源时不应创建状态文件: %v", err)
+	}
+}
+
+// TestNearbyVersionsHint 验证提示中只列出目标版本前后各 3 个实际存在的版本。
+func TestNearbyVersionsHint(t *testing.T) {
+	src := &mockSourceProvider{}
+	for _, v := range []string{
+		"100.0.1", "101.0.2", "102.0.3", "103.0.4",
+		"104.0.5", "105.0.6", "106.0.7", "107.0.8",
+	} {
+		src.listed = append(src.listed, source.VersionInfo{Browser: "chrome", Version: v})
+	}
+	ctx := &Context{Stdout: io.Discard, Stderr: io.Discard, Source: src}
+
+	hint := nearbyVersionsHint(ctx, "chrome", "103.5", 3)
+	for _, want := range []string{"101.0.2", "102.0.3", "103.0.4", "104.0.5", "105.0.6", "106.0.7"} {
+		if !strings.Contains(hint, want) {
+			t.Errorf("提示 = %q，期望包含 %q", hint, want)
+		}
+	}
+	for _, notWant := range []string{"100.0.1", "107.0.8"} {
+		if strings.Contains(hint, notWant) {
+			t.Errorf("提示 = %q，不应包含 %q", hint, notWant)
+		}
+	}
+	if got := strings.Count(hint, "\n  "); got != 6 {
+		t.Errorf("提示列出 %d 个版本，期望 6 个: %q", got, hint)
 	}
 }
 

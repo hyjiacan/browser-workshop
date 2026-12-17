@@ -31,6 +31,32 @@ func TestWantsJSON(t *testing.T) {
 	}
 }
 
+// TestShouldCheckUpdate 验证启动时的更新检查只对会实际执行工作的命令触发。
+func TestShouldCheckUpdate(t *testing.T) {
+	cases := []struct {
+		name string
+		args []string
+		want bool
+	}{
+		{"普通命令", []string{"ls"}, true},
+		{"带版本的 run", []string{"run", "chrome@120"}, true},
+		{"全局标志在前", []string{"-V", "ls"}, true},
+		{"update 自身跳过", []string{"update"}, false},
+		{"update 别名跳过", []string{"up"}, false},
+		{"serve 跳过", []string{"serve"}, false},
+		{"help 跳过", []string{"help"}, false},
+		{"version 跳过", []string{"version"}, false},
+		{"裸 --version 跳过", []string{"--version"}, false},
+		{"无参数跳过", nil, false},
+		{"-- 之后不识别命令", []string{"--", "ls"}, false},
+	}
+	for _, c := range cases {
+		if got := shouldCheckUpdate(c.args); got != c.want {
+			t.Errorf("%s: shouldCheckUpdate(%v) = %v, 期望 %v", c.name, c.args, got, c.want)
+		}
+	}
+}
+
 // JSON-02: quiet (JSON) mode suppresses every line of the setup wizard's
 // epilogue, so a first-run `--json` invocation emits nothing but the payload.
 func TestSaveInitialConfigQuietSuppressesOutput(t *testing.T) {

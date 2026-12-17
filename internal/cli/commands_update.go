@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/bws/bws/internal/source"
 	bwversion "github.com/bws/bws/internal/version"
@@ -62,18 +63,7 @@ func runUpdate(ctx *Context, args []string) error {
 	curPlatform := strings.ToLower(string(source.CurrentPlatform()))
 	curArch := strings.ToLower(string(source.CurrentArch()))
 
-	var best *binItem
-	var bestVersion string
-	for i := range bins {
-		b := &bins[i]
-		if b.Platform != curPlatform || b.Arch != curArch {
-			continue
-		}
-		if bestVersion == "" || bwversion.Compare(b.Version, bestVersion) > 0 {
-			best = b
-			bestVersion = b.Version
-		}
-	}
+	best := pickLatestBin(bins)
 	if best == nil {
 		return fmt.Errorf("未找到匹配当前平台 (%s/%s) 的二进制文件", curPlatform, curArch)
 	}
@@ -87,8 +77,31 @@ func runUpdate(ctx *Context, args []string) error {
 	}
 
 	ctx.Printf("发现新版本: %s → %s (%s)\n", currentVersion, best.Version, util.FormatSize(best.Size))
+	return applyUpdate(ctx, remoteSource, best)
+}
 
-	// Download
+// pickLatestBin returns the newest binary matching the current platform/arch,
+// or nil when the listing has no compatible entry.
+func pickLatestBin(bins []binItem) *binItem {
+	curPlatform := strings.ToLower(string(source.CurrentPlatform()))
+	curArch := strings.ToLower(string(source.CurrentArch()))
+
+	var best *binItem
+	for i := range bins {
+		b := &bins[i]
+		if b.Platform != curPlatform || b.Arch != curArch {
+			continue
+		}
+		if best == nil || bwversion.Compare(b.Version, best.Version) > 0 {
+			best = b
+		}
+	}
+	return best
+}
+
+// applyUpdate downloads the given binary from serve and replaces the running
+// client executable.
+func applyUpdate(ctx *Context, remoteSource string, best *binItem) error {
 	downloadURL := fmt.Sprintf("%s/api/v1/bin/%s", remoteSource, best.Filename)
 	ctx.Printf("正在下载 %s ...\n", downloadURL)
 
@@ -109,9 +122,92 @@ func runUpdate(ctx *Context, args []string) error {
 	return nil
 }
 
+// updateCheckInterval 是自动检查客户端更新的最小间隔。
+const updateCheckInterval = 24 * time.Hour
+
+// updateCheckTimeout 限制自动检查的 HTTP 耗时，避免拖慢命令启动。
+const updateCheckTimeout = 3 * time.Second
+
+// CheckAndPromptUpdate 每天最多检查一次 serve 上的客户端新版本。
+// 发现新版本时提示用户选择是否立即更新；用户拒绝则仅在下次检查前不再提醒。
+// 调用方需确保处于交互环境（stdin/stdout 均为终端）。
+func CheckAndPromptUpdate(ctx *Context, stateFile string) {
+	if ctx == nil || ctx.Cfg == nil || ctx.Cfg.Source == nil || stateFile == "" {
+		return
+	}
+	remoteSource := strings.TrimRight(ctx.Cfg.Source.GetRemoteSource(), "/")
+	if remoteSource == "" {
+		return
+	}
+
+	now := time.Now()
+	if !updateCheckDue(stateFile, now) {
+		return
+	}
+	// 先记录检查时间：即便服务端不可用导致检查失败，也避免每次启动都重试。
+	if err := writeUpdateCheckTime(stateFile, now); err != nil && ctx.Logger != nil {
+		ctx.Logger.Debug("[update] 记录更新检查时间失败: %v", err)
+	}
+
+	bins, err := fetchBinListWithClient(remoteSource, &http.Client{Timeout: updateCheckTimeout})
+	if err != nil {
+		if ctx.Logger != nil {
+			ctx.Logger.Debug("[update] 自动检查更新失败: %v", err)
+		}
+		return
+	}
+
+	best := pickLatestBin(bins)
+	if best == nil {
+		return
+	}
+
+	currentVersion := bwversion.ClientVersion
+	if bwversion.Compare(best.Version, currentVersion) <= 0 {
+		return
+	}
+
+	fmt.Fprintf(ctx.Stderr, "发现新版本: %s → %s\n", currentVersion, best.Version)
+	if !ctx.Confirm("是否立即更新？") {
+		fmt.Fprintln(ctx.Stderr, "已跳过更新，可稍后执行 'bws update'。")
+		return
+	}
+	if err := applyUpdate(ctx, remoteSource, best); err != nil {
+		fmt.Fprintf(ctx.Stderr, "更新失败: %v\n", err)
+	}
+}
+
+// updateCheckDue reports whether the last recorded check is at least
+// updateCheckInterval old (or the record is missing/unreadable).
+func updateCheckDue(stateFile string, now time.Time) bool {
+	data, err := os.ReadFile(stateFile)
+	if err != nil {
+		return true
+	}
+	last, err := time.Parse(time.RFC3339, strings.TrimSpace(string(data)))
+	if err != nil {
+		return true
+	}
+	return now.Sub(last) >= updateCheckInterval
+}
+
+// writeUpdateCheckTime records the current check time.
+func writeUpdateCheckTime(stateFile string, now time.Time) error {
+	if err := os.MkdirAll(filepath.Dir(stateFile), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(stateFile, []byte(now.Format(time.RFC3339)), 0o644)
+}
+
 // fetchBinList requests the bin directory listing from a serve server.
 func fetchBinList(baseURL string) ([]binItem, error) {
-	resp, err := http.Get(baseURL + "/api/v1/bin")
+	return fetchBinListWithClient(baseURL, http.DefaultClient)
+}
+
+// fetchBinListWithClient is fetchBinList using the given HTTP client, which
+// lets the automatic update check apply its own timeout.
+func fetchBinListWithClient(baseURL string, client *http.Client) ([]binItem, error) {
+	resp, err := client.Get(baseURL + "/api/v1/bin")
 	if err != nil {
 		return nil, err
 	}

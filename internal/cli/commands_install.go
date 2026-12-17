@@ -5,8 +5,11 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"time"
+
+	"github.com/bws/bws/internal/version"
 )
 
 func runInstall(ctx *Context, args []string) error {
@@ -151,8 +154,9 @@ func fetchAndInstall(ctx *Context, browser, versionSpec, channel string, refresh
 	}
 	versionInfo, err := ctx.Source.ResolveVersion(browser, versionSpec)
 	if err != nil {
-		// 如果版本是渠道名，如 latest、beta 等，尝试从指定渠道获取
-		if ctx.Cfg != nil {
+		// 仅当指定的是发布渠道别名（latest/beta/esr 等）时，才回退到该渠道的最新版本。
+		// 明确指定的版本号在远程源中不存在时必须直接报错，不能擅自改为下载其他版本。
+		if isVersionAlias(versionSpec) && !strings.EqualFold(versionSpec, "system") && ctx.Cfg != nil {
 			versions, listErr := ctx.Source.ListVersions(browser, channel, "")
 			if listErr == nil && len(versions) > 0 {
 				versionInfo = versions[0]
@@ -160,7 +164,10 @@ func fetchAndInstall(ctx *Context, browser, versionSpec, channel string, refresh
 				return fmt.Errorf("解析版本失败: %w", err)
 			}
 		} else {
-			return fmt.Errorf("解析版本失败: %w", err)
+			if ctx.Logger != nil {
+				ctx.Logger.Debug("[install] %s@%s 在远程源中不存在: %v", browser, versionSpec, err)
+			}
+			return versionNotFoundError(ctx, browser, versionSpec)
 		}
 	}
 
@@ -287,6 +294,64 @@ func fetchAndInstall(ctx *Context, browser, versionSpec, channel string, refresh
 		}
 	}
 	return nil
+}
+
+// nearbyVersionsHint 返回可用版本中与指定版本号相邻的前后各 n 个版本，
+// 用于在请求的版本不存在时提示用户可选版本。只列出实际存在的版本，
+// 不要求版本号连续。无法获取版本列表时返回空字符串。
+func nearbyVersionsHint(ctx *Context, browser, ver string, n int) string {
+	if ctx.Source == nil {
+		return ""
+	}
+
+	versions, err := ctx.Source.ListVersions(browser, "", "")
+	if err != nil || len(versions) == 0 {
+		return ""
+	}
+
+	seen := make(map[string]bool, len(versions))
+	nums := make([]string, 0, len(versions))
+	for _, v := range versions {
+		if v.Version == "" || seen[v.Version] {
+			continue
+		}
+		seen[v.Version] = true
+		nums = append(nums, v.Version)
+	}
+	if len(nums) == 0 {
+		return ""
+	}
+
+	sort.Slice(nums, func(i, j int) bool { return version.Compare(nums[i], nums[j]) < 0 })
+
+	// 定位目标版本在升序列表中的插入位置，取其前后各 n 个版本。
+	pos := sort.Search(len(nums), func(i int) bool { return version.Compare(nums[i], ver) >= 0 })
+	start, end := pos-n, pos+n
+	if start < 0 {
+		start = 0
+	}
+	if end > len(nums) {
+		end = len(nums)
+	}
+	if start >= end {
+		return ""
+	}
+
+	var sb strings.Builder
+	sb.WriteString("可用的相近版本：")
+	for _, v := range nums[start:end] {
+		sb.WriteString("\n  ")
+		sb.WriteString(v)
+	}
+	return sb.String()
+}
+
+// versionNotFoundError 构造“版本不存在”的错误信息，并附带相近版本提示（若能获取）。
+func versionNotFoundError(ctx *Context, browser, ver string) error {
+	if hint := nearbyVersionsHint(ctx, browser, ver, 3); hint != "" {
+		return fmt.Errorf("%s@%s 版本不存在。\n%s\n请使用 'bws ls --remote' 查看完整列表", browser, ver, hint)
+	}
+	return fmt.Errorf("%s@%s 版本不存在，请使用 'bws ls --remote' 查看可用版本", browser, ver)
 }
 
 func runUninstall(ctx *Context, args []string) error {

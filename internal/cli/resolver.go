@@ -167,6 +167,17 @@ func (r *remoteResolver) installAndResolve(ctx *Context, browser string, c versi
 type fallbackResolver struct{}
 
 func (r *fallbackResolver) Resolve(ctx *Context, browser, versionSpec string, refresh bool) (*Resolution, error) {
+	// 具体版本号：附带远程源中该版本前后各 3 个可用版本，便于用户修正输入。
+	if !isVersionAlias(versionSpec) {
+		if hint := nearbyVersionsHint(ctx, browser, versionSpec, 3); hint != "" {
+			return nil, &ResolutionError{
+				Message: fmt.Sprintf(
+					"%s@%s 未安装，且远程源中未找到该版本。\n%s\n  使用 'bws ls --remote' 查看完整列表，或 'bws i %s@%s' 指定安装。",
+					browser, versionSpec, hint, browser, versionSpec,
+				),
+			}
+		}
+	}
 	return nil, &ResolutionError{
 		Message: fmt.Sprintf(
 			"%s@%s 未安装，且远程源中未找到匹配版本。\n  使用 'bws ls --remote' 查看可用版本，或 'bws i %s@%s' 指定安装。",

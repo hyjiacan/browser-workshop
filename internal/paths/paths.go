@@ -154,6 +154,12 @@ func (p *Paths) ManifestFile(browser string) string {
 	return filepath.Join(p.ManifestCacheDir, browser+".json")
 }
 
+// UpdateCheckFile returns the path to the file recording the last client
+// update check time (used by the daily startup update check).
+func (p *Paths) UpdateCheckFile() string {
+	return filepath.Join(p.Root, "update-check.json")
+}
+
 // Platform returns the current platform name in bm's canonical form.
 func Platform() string {
 	switch runtime.GOOS {
