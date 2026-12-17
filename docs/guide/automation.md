@@ -209,9 +209,33 @@ CDP=$(bws r chrome@120 --automation --daemon --json | jq -r '.data.cdp')
 
 ### Puppeteer
 
-```javascript
-const browser = await puppeteer.connect({ browserURL: webSocketDebuggerUrl });
+`data.cdp` 返回浏览器级 WebSocket 地址，传给 `browserWSEndpoint`。Puppeteer 的 `browserURL` 用于通过 HTTP(S) 发现端点，例如 `http://127.0.0.1:9222`。
+
+安装由 bws 管理的 Chrome 版本后，可读取它的端点：
+
+```bash
+CDP_URL="$(bws r chrome@120 --cdp --daemon --json | jq -er '.data.cdp')"
+export CDP_URL
 ```
+
+```javascript
+import puppeteer from 'puppeteer-core';
+
+const cdpUrl = process.env.CDP_URL;
+if (!cdpUrl) throw new Error('CDP_URL is required');
+
+const browser = await puppeteer.connect({ browserWSEndpoint: cdpUrl });
+try {
+  const [page] = await browser.pages();
+  if (page) console.log(await page.title());
+} finally {
+  browser.disconnect();
+}
+```
+
+连接已运行的托管 Chrome 时，将浏览器级 WebSocket 地址赋给 `CDP_URL`。例如，[Cloudbrowser 的 Puppeteer 连接文档](https://cloudbrowser.tv/docs/connections) 演示了如何使用带认证的 `wss://` 地址。请勿把带认证的地址写入日志或代码仓库。
+
+`browser.disconnect()` 断开客户端连接，Chrome 继续运行。由 bws 启动的后台实例可以用 `bws stop <name>` 停止，外部托管的浏览器由对应服务管理。
 
 ### Selenium
 

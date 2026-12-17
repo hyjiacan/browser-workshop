@@ -209,9 +209,33 @@ CDP=$(bws r chrome@120 --automation --daemon --json | jq -r '.data.cdp')
 
 ### Puppeteer
 
-```javascript
-const browser = await puppeteer.connect({ browserURL: webSocketDebuggerUrl });
+The `data.cdp` field is a browser-level WebSocket URL. Pass it to `browserWSEndpoint`. Puppeteer uses `browserURL` for an HTTP(S) discovery address such as `http://127.0.0.1:9222`.
+
+With a bws-managed Chrome version installed, capture its endpoint:
+
+```bash
+CDP_URL="$(bws r chrome@120 --cdp --daemon --json | jq -er '.data.cdp')"
+export CDP_URL
 ```
+
+```javascript
+import puppeteer from 'puppeteer-core';
+
+const cdpUrl = process.env.CDP_URL;
+if (!cdpUrl) throw new Error('CDP_URL is required');
+
+const browser = await puppeteer.connect({ browserWSEndpoint: cdpUrl });
+try {
+  const [page] = await browser.pages();
+  if (page) console.log(await page.title());
+} finally {
+  browser.disconnect();
+}
+```
+
+For a managed Chrome that is already running, set `CDP_URL` to its browser-level WebSocket URL. For example, see the [Cloudbrowser Puppeteer connection guide](https://cloudbrowser.tv/docs/connections) for an authenticated `wss://` endpoint. Keep authenticated URLs out of logs and source control.
+
+`browser.disconnect()` ends the client connection and leaves Chrome running. Use `bws stop <name>` for a bws daemon, or manage an externally hosted browser through its provider.
 
 ### Selenium
 
