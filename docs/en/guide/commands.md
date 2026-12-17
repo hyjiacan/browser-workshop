@@ -773,6 +773,7 @@ bws update
 - Automatically fetches the latest binary matching the current platform/arch from `/api/v1/bin`
 - No action is taken if the current version is already the latest
 - Upgrade process: download new version → backup old version → replace → cleanup
+- Only zip packages are supported: place `bws_<version>_<platform>_<arch>.zip` (containing `bws.exe`/`bws`) in `bin/`; the client unpacks the executable and replaces the current program. Non-zip files are never listed as updates
 - The client also checks for updates once per day on startup (requires a configured serve source): when a newer version exists it asks whether to update now, and skipping suppresses reminders for 24 hours; `--json`, scripted/piped environments and commands such as `update`/`serve` skip the check
 
 ### Examples

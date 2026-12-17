@@ -174,6 +174,14 @@ You can point to another location via the `packages-dir` config item (absolute o
 
 The `bin/` directory is optional and used to store bws client binary files. Clients can download the bws program directly through the web page.
 
+Client updates (`bws update` and the startup auto-check) only recognize zip packages, so files placed in `bin/` must follow this convention:
+
+- The filename must be `bws_<version>_<platform>_<arch>.zip` (e.g. `bws_2026.12.17_windows_amd64.zip`); version, platform and arch are parsed from the filename
+- The zip must contain `bws.exe` (Windows) or `bws` (Linux/macOS); the updater unpacks it and replaces the current client
+- Non-zip files are not returned by the `/api/v1/bin` listing, but can still be fetched directly via the download endpoint
+
+The output of `build-release.ps1` (`bws_<version>_<platform>_<arch>.zip` under `dist/`) can be copied here directly.
+
 ### bws-data Directory
 
 The `bws-data/` directory stores serve's internal files:

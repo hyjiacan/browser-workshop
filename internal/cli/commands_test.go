@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"archive/zip"
 	"bytes"
 	"encoding/json"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -1184,6 +1186,87 @@ func TestCheckAndPromptUpdate_NoRemoteSource(t *testing.T) {
 	if _, err := os.Stat(stateFile); !os.IsNotExist(err) {
 		t.Errorf("未配置离线源时不应创建状态文件: %v", err)
 	}
+}
+
+// TestPrepareUpdateBinary 验证 zip 包会解压出可执行文件，非 zip 内容直接报错。
+func TestPrepareUpdateBinary(t *testing.T) {
+	binaryName := "bws"
+	if runtime.GOOS == "windows" {
+		binaryName = "bws.exe"
+	}
+
+	t.Run("zip 包解压", func(t *testing.T) {
+		dir := t.TempDir()
+		zipPath := filepath.Join(dir, "bws_2026.12.17_test.zip")
+		zf, err := os.Create(zipPath)
+		if err != nil {
+			t.Fatalf("创建 zip 失败: %v", err)
+		}
+		zw := zip.NewWriter(zf)
+		w, err := zw.Create(binaryName)
+		if err != nil {
+			t.Fatalf("写入 zip 条目失败: %v", err)
+		}
+		if _, err := w.Write([]byte("fake-binary")); err != nil {
+			t.Fatalf("写入 zip 内容失败: %v", err)
+		}
+		if err := zw.Close(); err != nil {
+			t.Fatalf("关闭 zip 失败: %v", err)
+		}
+		if err := zf.Close(); err != nil {
+			t.Fatalf("关闭文件失败: %v", err)
+		}
+
+		f, err := os.Open(zipPath)
+		if err != nil {
+			t.Fatalf("打开 zip 失败: %v", err)
+		}
+		defer f.Close()
+
+		out, err := prepareUpdateBinary(f)
+		if err != nil {
+			t.Fatalf("prepareUpdateBinary 失败: %v", err)
+		}
+		defer os.Remove(out)
+		if out == zipPath {
+			t.Error("应返回解压后的临时文件，而不是 zip 本身")
+		}
+		data, err := os.ReadFile(out)
+		if err != nil {
+			t.Fatalf("读取解压结果失败: %v", err)
+		}
+		if string(data) != "fake-binary" {
+			t.Errorf("解压内容 = %q，期望 %q", data, "fake-binary")
+		}
+		if runtime.GOOS != "windows" {
+			info, err := os.Stat(out)
+			if err != nil {
+				t.Fatalf("查看解压结果失败: %v", err)
+			}
+			if info.Mode()&0o111 == 0 {
+				t.Errorf("解压文件权限 = %v，期望包含可执行位", info.Mode())
+			}
+		}
+	})
+
+	t.Run("非 zip 报错", func(t *testing.T) {
+		f, err := os.CreateTemp(t.TempDir(), "raw-*")
+		if err != nil {
+			t.Fatalf("创建临时文件失败: %v", err)
+		}
+		defer f.Close()
+		if _, err := f.WriteString("raw binary content"); err != nil {
+			t.Fatalf("写入内容失败: %v", err)
+		}
+
+		_, err = prepareUpdateBinary(f)
+		if err == nil {
+			t.Fatal("期望报错，实际未报错")
+		}
+		if !strings.Contains(err.Error(), "zip") {
+			t.Errorf("错误信息 = %q，期望提示 zip 格式", err.Error())
+		}
+	})
 }
 
 // TestNearbyVersionsHint 验证提示中只列出目标版本前后各 3 个实际存在的版本。

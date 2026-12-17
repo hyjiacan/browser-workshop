@@ -1303,6 +1303,10 @@ func (s *Server) handleBinList(w http.ResponseWriter, _ *http.Request) {
 		if entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
 			continue
 		}
+		// 客户端更新仅支持 zip 包，其余文件不进列表（仍可通过下载接口单独获取）。
+		if !strings.EqualFold(filepath.Ext(entry.Name()), ".zip") {
+			continue
+		}
 		info, err := entry.Info()
 		if err != nil {
 			continue

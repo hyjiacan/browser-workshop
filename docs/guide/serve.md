@@ -161,6 +161,14 @@ sync-channels = stable,beta
 
 `bin/` 目录是可选的，用于存放 bws 客户端二进制文件。客户端可以通过 Web 页面直接下载 bws 程序。
 
+客户端更新（`bws update` 与启动时的自动检查）只识别 zip 包，因此放入 `bin/` 的文件需满足：
+
+- 文件名格式为 `bws_<version>_<platform>_<arch>.zip`（如 `bws_2026.12.17_windows_amd64.zip`），版本、平台、架构均从文件名解析
+- zip 包内需包含 `bws.exe`（Windows）或 `bws`（Linux/macOS），更新时会解压该文件并替换当前客户端
+- 非 zip 文件不会被 `/api/v1/bin` 列表返回，但仍可通过下载接口直接获取
+
+`build-release.ps1` 的产物（`dist/` 下的 `bws_<version>_<platform>_<arch>.zip`）可直接放入该目录。
+
 可通过 `bin-dir` 配置项指定其他位置。
 
 ### bws-data 目录

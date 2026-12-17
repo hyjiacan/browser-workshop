@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"archive/zip"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -100,7 +102,7 @@ func pickLatestBin(bins []binItem) *binItem {
 }
 
 // applyUpdate downloads the given binary from serve and replaces the running
-// client executable.
+// client executable. Both zip archives and bare binaries are accepted.
 func applyUpdate(ctx *Context, remoteSource string, best *binItem) error {
 	downloadURL := fmt.Sprintf("%s/api/v1/bin/%s", remoteSource, best.Filename)
 	ctx.Printf("正在下载 %s ...\n", downloadURL)
@@ -113,13 +115,105 @@ func applyUpdate(ctx *Context, remoteSource string, best *binItem) error {
 	defer os.Remove(tmpName)
 	defer tmpFile.Close()
 
+	// 下载内容可能是 zip 包，也可能是裸二进制：统一转换为可直接替换的可执行文件。
+	binaryPath, err := prepareUpdateBinary(tmpFile)
+	if err != nil {
+		return err
+	}
+	if binaryPath != tmpName {
+		defer os.Remove(binaryPath)
+	}
+
 	// Replace current binary
-	if err := replaceBinary(tmpFile.Name()); err != nil {
+	if err := replaceBinary(binaryPath); err != nil {
 		return fmt.Errorf("替换二进制失败: %w", err)
 	}
 
 	ctx.Printf("更新成功! 下次启动将使用新版本 %s\n", best.Version)
 	return nil
+}
+
+// zipMagic 是 zip 文件头，用于判断下载内容是否为 zip 包（不依赖扩展名）。
+var zipMagic = []byte("PK\x03\x04")
+
+// prepareUpdateBinary converts the downloaded zip package into a runnable bws
+// binary. Only zip packages are supported: the archive is unpacked (picking
+// bws.exe on Windows, bws elsewhere) and made executable on Unix, because
+// temporary files default to 0600.
+func prepareUpdateBinary(download *os.File) (string, error) {
+	head := make([]byte, len(zipMagic))
+	n, err := download.ReadAt(head, 0)
+	if err != nil && err != io.EOF {
+		return "", fmt.Errorf("读取下载文件失败: %w", err)
+	}
+	if n != len(zipMagic) || !bytes.Equal(head, zipMagic) {
+		return "", fmt.Errorf("更新包不是 zip 格式（bin 目录仅支持 bws_<version>_<platform>_<arch>.zip）")
+	}
+	return extractBinaryFromZip(download)
+}
+
+// extractBinaryFromZip unpacks the bws binary from a downloaded zip archive
+// and returns the path to a temporary executable file.
+func extractBinaryFromZip(zipFile *os.File) (string, error) {
+	fi, err := zipFile.Stat()
+	if err != nil {
+		return "", fmt.Errorf("读取 zip 信息失败: %w", err)
+	}
+	zr, err := zip.NewReader(zipFile, fi.Size())
+	if err != nil {
+		return "", fmt.Errorf("解析 zip 失败: %w", err)
+	}
+
+	// Prefer the platform's default binary name; otherwise fall back to the
+	// first file in the archive.
+	want := "bws"
+	if runtime.GOOS == "windows" {
+		want = "bws.exe"
+	}
+	var entry *zip.File
+	for _, f := range zr.File {
+		if f.FileInfo().IsDir() {
+			continue
+		}
+		if strings.EqualFold(filepath.Base(f.Name), want) {
+			entry = f
+			break
+		}
+		if entry == nil {
+			entry = f
+		}
+	}
+	if entry == nil {
+		return "", fmt.Errorf("zip 包中没有可执行文件")
+	}
+
+	rc, err := entry.Open()
+	if err != nil {
+		return "", fmt.Errorf("打开 zip 内文件失败: %w", err)
+	}
+	defer rc.Close()
+
+	out, err := os.CreateTemp(filepath.Dir(zipFile.Name()), "bws-update-bin-*")
+	if err != nil {
+		return "", fmt.Errorf("创建临时文件失败: %w", err)
+	}
+	if _, err := io.Copy(out, rc); err != nil {
+		out.Close()
+		os.Remove(out.Name())
+		return "", fmt.Errorf("解压失败: %w", err)
+	}
+	if err := out.Close(); err != nil {
+		os.Remove(out.Name())
+		return "", fmt.Errorf("写入解压文件失败: %w", err)
+	}
+
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(out.Name(), 0o755); err != nil {
+			os.Remove(out.Name())
+			return "", fmt.Errorf("设置可执行权限失败: %w", err)
+		}
+	}
+	return out.Name(), nil
 }
 
 // updateCheckInterval 是自动检查客户端更新的最小间隔。

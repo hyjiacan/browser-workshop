@@ -651,6 +651,27 @@ func TestE2E_Bin_EmptyFilename(t *testing.T) {
 	}
 }
 
+// TestE2E_Bin_ListOnlyZip 验证 bin 列表只包含 zip 包（客户端更新仅支持 zip）。
+func TestE2E_Bin_ListOnlyZip(t *testing.T) {
+	ts := startTestServer(t, ServerOptions{})
+
+	createTestFile(t, ts.binDir, "bws_2.0.0_windows_amd64.zip", []byte("zip"))
+	createTestFile(t, ts.binDir, "bws_2.0.0_windows_amd64.exe", []byte("exe"))
+	createTestFile(t, ts.binDir, "readme.txt", []byte("readme"))
+
+	resp, body := ts.get("/api/v1/bin")
+	if resp.StatusCode != 200 {
+		t.Fatalf("状态码 = %d, 期望 200", resp.StatusCode)
+	}
+	listing := string(body)
+	if !strings.Contains(listing, "bws_2.0.0_windows_amd64.zip") {
+		t.Error("列表中应包含 zip 包")
+	}
+	if strings.Contains(listing, ".exe") || strings.Contains(listing, "readme.txt") {
+		t.Errorf("列表不应包含非 zip 文件: %s", listing)
+	}
+}
+
 // --- Root HTML tests ---
 
 func TestE2E_Root_HTML(t *testing.T) {

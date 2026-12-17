@@ -52,6 +52,7 @@ This page records feature changes for each version of Browser Workshop, listed i
 
 ### Bug Fixes
 
+- Fixed `bws update` / startup auto-update copying a zip archive over the client executable when `bin/` stores zip packages: it now unpacks `bws.exe`/`bws`, applies executable permissions, and then replaces; the `/api/v1/bin` listing returns `.zip` files only, and packages must be named `bws_<version>_<platform>_<arch>.zip`
 - Fixed `bws i` silently downloading the latest version when the requested version is absent from the remote source: it now reports that the version does not exist and lists the 3 nearest available versions before and after it (`bws dl` and `bws run` give the same hint when a version cannot be found); only channel aliases (`latest`/`beta`/`esr`, etc.) fall back to the newest version of that channel
 
 ## Unreleased (2026-09-30 Automation Driver Management)
